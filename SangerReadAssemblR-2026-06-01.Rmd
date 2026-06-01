@@ -1,0 +1,100 @@
+R version to see which version of R are you using (mostly for troubleshooting)
+Installation of BiocManager for Bioconductor and then sangeranalyseR package from Bioconductor
+```{r}
+R.Version() #Check R version
+if (!require("BiocManager", quietly = TRUE))#install BiocManager if needed
+    install.packages("BiocManager")
+if (!require("sangeranalyseR", quietly = TRUE)) #install sangeranalyseR from BiocManager if needed
+    BiocManager::install("sangeranalyseR")
+```
+
+Prepare directories for your data
+```{r}
+#create a directory for your data
+scriptDir <- getwd()
+dir.create("data")
+rawDataDir <- file.path(scriptDir, "data")
+```
+
+Load the Sanger data in ab1 (chromatogram) format from the data dir
+```{r}
+#set the suffixes for your Forward and Reverse read, the ones default are those used by us for 16S rRNA reads with 8F and 1492R primers
+REGEX_SuffixForward <- "_8F.ab1$" #"._8F.ab1$"  #"_[0-9]*_F.ab1$"
+REGEX_SuffixReverse <- "_1492R.ab1$" #"._1492R.ab1$"#"_[0-9]*_R.ab1$"
+
+#Sanger Alignment from sangeranalyseR used - this can do more, but HERE only to trim the Sanger reads
+my_aligned_contigs <- sangeranalyseR::SangerAlignment(
+                       inputSource            = "ABIF", #file format
+                       ABIF_Directory       = rawDataDir, #path to the directory
+                       REGEX_SuffixForward   = REGEX_SuffixForward,
+                       REGEX_SuffixReverse   = REGEX_SuffixReverse,
+                       TrimmingMethod        = "M2", #TrimmingMethod: The read trimming method for the SangerRead. The value must be “M1” (the default) or “M2”, which represents “method 1” or “method 2” respectively. M1 is the modified Mott’s trimming algorithm that can also be found in Phred/Phrap and Biopython. M2 is like trimmomatic’s sliding window method.
+                       #M1TrimmingCutoff      = 0.0001, #to be used when M1 is selected as the trimming method
+                       
+                       M2CutoffQualityScore  = 20,#20, values used as default,kept in the comments to have them at hand
+                       M2SlidingWindowSize   = 10,#10, values used as default,kept in the comments to have them at hand
+                       #options for the viewer
+                       baseNumPerRow         = 20,
+                       heightPerRow          = 200,
+                       signalRatioCutoff     = 0.33,
+                       showTrimmed           = TRUE,
+                       
+                       minFractionCall = 0.5, #"Minimum fraction of the sequences required to call a consensus sequence for SangerContig at any given position (see the ConsensusSequence() function from DECIPHER for more information). Defaults to 0.75 implying that 3/4 of all reads must be present in order to call a consensus."
+                       processorsNum         = 2 #The number of processors to use, or NULL for all available processors.
+                       )
+```
+Processing the reads
+Cut the forward read and get both the primary and secondary base call
+```{r}
+#cut the sequence to keep only the part of the read that passed the trimming
+cut_start <- my_aligned_contigs@contigList[[1]]@forwardReadList[[1]]@QualityReport@trimmedStartPos + 1
+cut_finish <- my_aligned_contigs@contigList[[1]]@forwardReadList[[1]]@QualityReport@trimmedFinishPos
+print(cut_start)#kept for visual check and debug
+
+#save the primary base call for forward
+F1 <- my_aligned_contigs@contigList[[1]]@forwardReadList[[1]]@primarySeq[cut_start:cut_finish]
+#save the secondary base call for forward
+F2 <- my_aligned_contigs@contigList[[1]]@forwardReadList[[1]]@secondarySeq[cut_start:cut_finish]
+```
+
+Cut the reverse read and get both the primary and secondary base call
+```{r}
+#cut the sequence to keep only the part of the read that passed the trimming
+cut_start <- my_aligned_contigs@contigList[[1]]@reverseReadList[[1]]@QualityReport@trimmedStartPos + 1
+cut_finish <- my_aligned_contigs@contigList[[1]]@reverseReadList[[1]]@QualityReport@trimmedFinishPos
+print(cut_start)#kept for visual check and debug
+
+#save the primary base call for reverse
+R1 <- my_aligned_contigs@contigList[[1]]@reverseReadList[[1]]@primarySeq[cut_start:cut_finish]
+#save the secondary base call for reverse
+R2 <- my_aligned_contigs@contigList[[1]]@reverseReadList[[1]]@secondarySeq[cut_start:cut_finish]
+```
+
+Further read processing - files merging, alignment, consensus sequence. Then it shows the sangeranalyseR viewer of the chromatogram.
+In an ideal case the consensus sequence is the assembled sequence, if there are differences between reads at a given position, there will be an ambiguous character in the consensus sequence - check the chromatogram and fix manually in a sequence alignment editor of your choice (e.g. MEGA, UGENE, BioEdit)
+```{r}
+#reverse complement the reverse read for both primary and secondary base call
+R1rc <- Biostrings::reverseComplement(R1)
+R2rc <- Biostrings::reverseComplement(R2)
+
+#merge reads into one FASTA
+all_trimmed_reads <- Biostrings::DNAStringSet(list(F1, F2, R1rc, R2rc))  #convert data type
+names(all_trimmed_reads) <- c("F1", "F2", "R1rc", "R2rc")
+
+#align reads with Clustal Omega - read "assembly"
+aligned_reads <- msa::msaClustalOmega(all_trimmed_reads)
+aligned_reads2 <- as(aligned_reads, "DNAStringSet") #convert data type
+
+#add the consensus sequence to the alignment
+cons_seq <- DECIPHER::ConsensusSequence(aligned_reads2)
+all_fasta <- c(aligned_reads2, cons_seq)
+
+#export the output as FASTA format
+# export the trimmed reads
+Biostrings::writeXStringSet(all_trimmed_reads, "reads.fasta")
+# export the all the reads and 
+Biostrings::writeXStringSet(all_fasta, "all-out.fasta")
+
+#runs the chromatogram viewer from sangeranalyseR for a visual check
+sangeranalyseR::launchApp(my_aligned_contigs)
+```
